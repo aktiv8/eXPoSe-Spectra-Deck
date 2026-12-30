@@ -381,6 +381,33 @@ def fit_text(items):
 
 
 # -- figures ------------------------------------------------------------------
+def y_range(it, fits=True):
+    """``(low, high, raised)`` of the intensity axis. The axis starts at zero
+    unless the spectrum never comes down to half its own height (no structure
+    to speak of): then it is closed up round the data, so that it can be
+    seen."""
+    y = intensity(it.region)[0]
+    low, top = min(y), max(y)
+    raised = low > 0.5 * top and top > low
+    if raised and fits and it.region.fit is not None \
+            and it.region.photon_energy:
+        # components stand on the background, so there has to be one
+        raised = all(cv.background is not None or not cv.components
+                     for cv in _curves(it.region))
+    if raised:
+        span = top - low
+        return low - 0.25 * span, top + 0.35 * span, True
+    base = min(0.0, low)
+    return base, top + 0.12 * (top - base), False
+
+
+def _component(cv, values, raised):
+    """A component as it is drawn: the peak alone, or on the background."""
+    if raised and cv.background is not None:
+        return [v + b for v, b in zip(values, cv.background)]
+    return values
+
+
 def figure_png(it, size=None, dpi=300, fits=True):
     """The spectrum drawn to the journal's figure rules, as PNG bytes."""
     import matplotlib
@@ -401,10 +428,10 @@ def figure_png(it, size=None, dpi=300, fits=True):
         ax = fig.add_axes((0.13, 0.13, 0.82, 0.83))
         x = list(r.energy)
         ax.plot(x, y, color="black", linewidth=0.5)
+        low, high, raised = y_range(it, fits)
         if fits and r.fit is not None and r.photon_energy:
-            _draw_fit(ax, r, scale)
-        top = max(y)
-        ax.set_ylim(min(0.0, min(y)), top + 0.12 * (top - min(0.0, min(y))))
+            _draw_fit(ax, r, scale, raised)
+        ax.set_ylim(low, high)
         lo, hi = min(x), max(x)
         ax.set_xlim((hi, lo) if _binding(r) else (lo, hi))
         for pos, text, kinetic in it.labels:
@@ -447,13 +474,14 @@ _FIT_COLOURS = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00",
                 "#56B4E9")
 
 
-def _draw_fit(ax, r, scale):
+def _draw_fit(ax, r, scale, raised=False):
     for cv in _curves(r):
         if cv.background is not None:
             ax.plot(r.energy, [v * scale for v in cv.background],
                     color="#666666", linewidth=0.5, linestyle="--")
         for k, (_comp, vals) in enumerate(cv.components):
-            ax.plot(r.energy, [v * scale for v in vals],
+            ax.plot(r.energy,
+                    [v * scale for v in _component(cv, vals, raised)],
                     color=_FIT_COLOURS[k % len(_FIT_COLOURS)], linewidth=0.6)
         if cv.envelope is not None:
             ax.plot(r.energy, [v * scale for v in cv.envelope],
@@ -1035,11 +1063,13 @@ def _columns(it, fits):
     scale = y[0] / r.counts[0] if unit == "Counts/s" and r.counts[0] else 1.0
     cols = [(axis_label(it), list(r.energy)), (unit, list(y))]
     if fits and r.fit is not None and r.photon_energy:
+        raised = y_range(it, fits)[2]
         cvs = _curves(r)
         for cv in cvs:
             tag = f" [{cv.region}]" if len(cvs) > 1 else ""
             parts = [("Background", cv.background)]
-            parts += [(c.name, v) for c, v in cv.components]
+            parts += [(c.name, _component(cv, v, raised))
+                      for c, v in cv.components]
             parts += [("Envelope", cv.envelope)]
             for name, vals in parts:
                 if vals is not None:
@@ -1183,7 +1213,7 @@ def _figures_power(peak):
     return max(0, int(math.floor(math.log10(peak or 1.0))) - 2)
 
 
-def _chart(root, sheet, cols, it):
+def _chart(root, sheet, cols, it, fits=True):
     """Turn a copy of the template's chart into the chart of ``cols``."""
     plot = root.find(f"{_c('chart')}/{_c('plotArea')}")
     scatter = plot.find(_c("scatterChart"))
@@ -1222,7 +1252,13 @@ def _chart(root, sheet, cols, it):
         _set_axis(axes[0], lo, hi, reverse=_binding(it.region),
                   title=axis_label(it))
         _sub(axes[0], _c("majorUnit"), val=f"{step:g}")
-        _set_axis(axes[1], title=cols[1][0])
+        low, high, raised = y_range(it, fits)
+        if raised:
+            low, high, step = _round_axis([low, high])
+            _set_axis(axes[1], low, high, title=cols[1][0])
+            _sub(axes[1], _c("majorUnit"), val=f"{step:g}")
+        else:
+            _set_axis(axes[1], title=cols[1][0])
         power = _figures_power(max(abs(v) for v in cols[1][1]))
         if power:           # no label: the journal gives these no units
             _sub(_sub(axes[1], _c("dispUnits")), _c("custUnit"),
@@ -1296,7 +1332,7 @@ def fill_excel(template, out, items, fits=True):
 
         new_chart = pkg.free_name("xl/charts/chart{}.xml")
         root = pkg.xml(chart)
-        _chart(root, name, cols, it)
+        _chart(root, name, cols, it, fits)
         pkg.put(new_chart, root)
         declare(new_chart, CT_CHART)
         extra = {}
