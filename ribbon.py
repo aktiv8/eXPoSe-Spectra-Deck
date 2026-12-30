@@ -96,6 +96,8 @@ PAGES = {
          "Export a PowerPoint deck.", True),
         ("Word", "word", "export_docx",
          "Export an editable Word document.", True),
+        ("SSS", "word", "open_sss",
+         "Surface Science Spectra submission (Word, Excel, data).", True),
         ("Hand-over", "package", "export_handover",
          "A ZIP with report, spectra, figures and workbook.", True),
         ("Browser", "web", "export_html_browser",

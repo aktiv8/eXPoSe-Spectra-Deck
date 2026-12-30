@@ -644,6 +644,7 @@ WORKBOOK_NEEDS_DATA = frozenset((
     "Save current view as a figure…", "Report generator…",
     "Experiment report — preview…", "Experiment report — save PDF…",
     "Export PowerPoint…", "Export Word document…",
+    "Surface Science Spectra submission…",
     "Hand-over package (ZIP)…", "Interactive data browser (HTML)…"))
 TOOLS_NEEDS_DATA = frozenset((
     "Calibrate binding energy…", "Identify peaks…", "Sputter settings…",
@@ -895,6 +896,8 @@ class Workspace:
                         command=self.export_powerpoint)
         wbm.add_command(label="Export Word document…",
                         command=self.export_docx)
+        wbm.add_command(label="Surface Science Spectra submission…",
+                        command=self.open_sss)
         wbm.add_command(label="Hand-over package (ZIP)…",
                         command=self.export_handover)
         wbm.add_command(label="Interactive data browser (HTML)…",
@@ -3923,6 +3926,44 @@ class Workspace:
             menu.grab_release()
 
     # -- plotting -------------------------------------------------------
+    def _all_regions(self):
+        """Every spectrum of every loaded file, in tree order."""
+        return [r for p in self.docs if p.tree
+                for r in regions_under(p.tree)
+                if r.decodable and r.counts]
+
+    def sss_items(self):
+        """``(items, ticked)`` for a Surface Science Spectra submission: every
+        spectrum as it is exported (names and shift applied), surveys first
+        within each specimen, and which are ticked in the tree."""
+        import sss
+        items = []
+        for r in self._all_regions():
+            p = self.region_parser[id(r)]
+            fid = self.file_ids.get(id(p), "")
+            d = self._display_for_export(r)
+            shift = d.shift_applied
+            labels = [(m["be"] + (0.0 if m.get("kin") else shift),
+                       m["label"], bool(m.get("kin")))
+                      for m in self.identify_markers(r)]
+            items.append(sss.Item(
+                region=d, raw=r, md=p.region_metadata(r),
+                doc=reportspec.doc_key(p), labels=labels,
+                settings=self.ann.instrument_for(fid)))
+        items = sss.default_order(items)
+        return items, [id(i.raw) in self.checked for i in items]
+
+    def open_sss(self):
+        if not self._all_regions():
+            messagebox.showinfo("Surface Science Spectra submission",
+                                "Open a spectra file first.")
+            return None
+        from sss_ui import SssDialog
+        items, ticked = self.sss_items()
+        if not any(ticked):
+            ticked = [True] * len(items)
+        return SssDialog(self, items, ticked)
+
     def _ticked_regions(self):
         out = []
         for p in self.docs:
