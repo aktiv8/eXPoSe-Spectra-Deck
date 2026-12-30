@@ -427,6 +427,28 @@ function near(a, b, msg, tol) {
         { gk: 'b', state: 'b', area: 100, rsf: 1, mfp: 'tpp2m', ke: 30 }] }, 100);
       near(outside[0].at, 50, 'a peak outside TPP-2M range weighs like its neighbour');
 
+      // where every region of a level has its own term the column is Avantage's Area (N)
+      const one = (region, area, be, rsf, own, hv) => ({ area: area, rsf: 0, region: region,
+        photon_energy: hv || 1486.6,
+        components: [Object.assign({ gk: region, state: region, area: area, rsf: rsf, ke: (hv || 1486.6) - be }, own)] });
+      [{ ecsf: 0.6 }, { mfp: 'tpp2m' }].forEach((own) => {
+        const rows = [one('C 1s', 100, 285, 1, own), one('Pt 4f', 900, 72, 15.45, own)];
+        const av = V.quantNormalise(rows, null, false);
+        const rel = rows.map((r) => V.compTerm(r.components[0], r.photon_energy));
+        av.forEach((x, i) => {
+          eq(x.areaN, true, 'Area (N) level ' + JSON.stringify(own));
+          near(x.corrected, V.compTerm(rows[i].components[0]), 'Area (N) value');
+          near(x.at, 100 * rel[i] / (rel[0] + rel[1]), 'at % unchanged by showing Area (N)');
+        });
+        const csv2 = V.quantCsv([{ sample: 's', level: null, entries: rows.map((r) => ({ spectrum: r.region, row: r })) }], null, false);
+        check(csv2.indexOf("components' own RSF, Area (N)") >= 0, 'the CSV says Area (N): ' + csv2);
+      });
+      const notAreaN = (rows, label) => V.quantNormalise(rows, null, false).forEach((x) => eq(x.areaN, false, label));
+      notAreaN([one('C 1s', 100, 285, 1, { mfp: 'tpp2m' }), rec], 'beside a recorded factor');
+      notAreaN([one('C 1s', 100, 285, 1, { mfp: 'tpp2m' }), one('O 1s', 300, 532, 1, { mfp: 'tpp2m' }, 1253.6)], 'two photon energies');
+      notAreaN([one('C 1s', 100, 285, 1, {}), one('O 1s', 300, 532, 2.93, {})], 'components without a term');
+      notAreaN([one('C 1s', 100, 285, 1, { mfp: 'tpp2m' }), one('X 1s', 100, 1456.6, 1, { mfp: 'tpp2m' })], 'a term that cannot be computed');
+
       // out of TPP-2M's valid range (or missing be_lo/be_hi): falls back to
       // the plain, unmultiplied Scofield value, not a silent extrapolation
       const lowKeRow = { area: 100, rsf: 0, region: 'Pt 4f', photon_energy: 1486.6,

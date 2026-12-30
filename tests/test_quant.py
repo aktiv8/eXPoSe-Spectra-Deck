@@ -7,6 +7,7 @@ Run:  python -m unittest discover tests
 import copy
 import os
 import sys
+import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +18,7 @@ import casafit  # noqa: E402
 import imfp  # noqa: E402
 import quant  # noqa: E402
 import readers  # noqa: E402
+import resultspages  # noqa: E402
 from readers import Region  # noqa: E402
 
 try:
@@ -485,6 +487,92 @@ class TestEnergyTermIsRelativeToC1s(unittest.TestCase):
                                   rsf_library=lib)
             self.assertAlmostEqual(out[0]["corrected"], 100.0 / 0.278)
             self.assertAlmostEqual(out[1]["corrected"], 300.0 / 0.78)
+
+
+class TestAreaNOfAvantage(unittest.TestCase):
+    """Where every region of a level has its own energy term, the column is
+    Avantage's Area (N) (the absolute term, as its Peak Table prints it);
+    the percentages are those of the relative terms."""
+
+    HV = 1486.69
+
+    def row(self, region, area, be, rsf=1.0, hv=None, term=None):
+        hv = hv or self.HV
+        term = {"mfp": "tpp2m"} if term is None else term
+        comp = dict({"name": region, "area": area, "rsf": rsf,
+                     "ke": hv - be}, **term)
+        return {"region": region, "area": area, "rsf": 0.0,
+                "photon_energy": hv, "components": [comp]}
+
+    def absolute(self, row):
+        return sum(quant.comp_term(c) for c in row["components"])
+
+    def check_relative(self, rows, out):
+        rel = [sum(quant.comp_term(c, r["photon_energy"])
+                   for c in r["components"]) for r in rows]
+        for x, v in zip(out, rel):
+            self.assertAlmostEqual(x["corrected"], v)
+            self.assertAlmostEqual(x["at_pct"], 100.0 * v / sum(rel))
+            self.assertFalse(x["area_n"])
+
+    def test_a_level_of_avantage_terms_shows_area_n(self):
+        for term in ({"mfp": "tpp2m"}, {"ecsf": 0.6}):
+            with self.subTest(term):
+                rows = [self.row("C 1s", 100.0, 285.0, term=term),
+                        self.row("Pt 4f", 900.0, 72.0, 15.45, term=term)]
+                out = quant.normalise(rows)
+                rel = [sum(quant.comp_term(c, self.HV)
+                           for c in r["components"]) for r in rows]
+                for r, x, v in zip(rows, out, rel):
+                    self.assertTrue(x["area_n"])
+                    self.assertAlmostEqual(x["corrected"], self.absolute(r))
+                    self.assertAlmostEqual(x["at_pct"], 100.0 * v / sum(rel))
+
+    def test_a_region_left_out_does_not_count(self):
+        rows = [self.row("C 1s", 100.0, 285.0),
+                {"region": "O 1s", "area": 5.0, "rsf": 0.0,
+                 "photon_energy": self.HV, "components": []}]
+        out = quant.normalise(rows)
+        self.assertTrue(out[0]["area_n"])
+        self.assertAlmostEqual(out[0]["corrected"], self.absolute(rows[0]))
+
+    def test_beside_a_recorded_factor_the_column_stays_relative(self):
+        rows = [self.row("C 1s", 100.0, 285.0),
+                dict(self.row("O 1s", 300.0, 532.0), rsf=2.93,
+                     components=[])]
+        out = quant.normalise(rows)
+        self.assertEqual([x["area_n"] for x in out], [False, False])
+        self.assertAlmostEqual(out[1]["corrected"], 300.0 / 2.93)
+
+    def test_two_photon_energies_stay_relative(self):
+        # Al and Mg: the absolute values are not in proportion to the at %
+        rows = [self.row("C 1s", 100.0, 285.0),
+                self.row("O 1s", 300.0, 532.0, hv=1253.6)]
+        self.check_relative(rows, quant.normalise(rows))
+
+    def test_components_without_a_term_are_not_area_n(self):
+        rows = [self.row("C 1s", 100.0, 285.0, term={}),
+                self.row("O 1s", 300.0, 532.0, 2.93, term={})]
+        self.check_relative(rows, quant.normalise(rows))
+
+    def test_a_peak_the_term_cannot_be_computed_for_stays_relative(self):
+        # 30 eV is below TPP-2M's range
+        rows = [self.row("C 1s", 100.0, 285.0),
+                self.row("X 1s", 100.0, self.HV - 30.0)]
+        self.check_relative(rows, quant.normalise(rows))
+
+    def test_the_table_and_the_csv_say_area_n(self):
+        rows = [self.row("C 1s", 100.0, 285.0)]
+        groups = [{"sample": "s", "level": None,
+                   "entries": [{"spectrum": "C 1s", "row": rows[0]}]}]
+        cells = quant.csv_rows(groups)[1]
+        self.assertEqual(cells[-1], "components' own RSF, Area (N)")
+        self.assertEqual(cells[7], f"{self.absolute(rows[0]):.6g}")
+        level = types.SimpleNamespace(
+            entries=[{"row": rows[0]}], res=quant.normalise(rows))
+        self.assertIn("Area (N)", resultspages.composition_header(level))
+        self.assertNotIn("Area / RSF",
+                         resultspages.composition_header(level))
 
 
 class TestStates(unittest.TestCase):

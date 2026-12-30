@@ -811,14 +811,17 @@ def _stats_of(level, stats):
 def composition_header(level, stats=None):
     """The column titles of ``composition_cells(level, stats)``: the
     "Area / RSF" column holds CasaXPS's own %At when the level's numbers come
-    from its quantification files (``casamatch``). ``stats`` picks the
+    from its quantification files (``casamatch``), and Avantage's "Area (N)"
+    when ``quant.normalise`` shows that. ``stats`` picks the
     fit-quality columns after the six fixed ones (a subset of ``STATS``;
     default Fit RMS and Reduced χ², as before the choice existed; a level of
     CasaXPS's own numbers always has its fixed table)."""
     if _from_casa(level):
         return CASA_HEADER
-    return COMPOSITION_HEADER[:FIXED_COLUMNS] + tuple(
-        _STAT_HEADERS[k] for k in _stats_of(level, stats))
+    fixed = COMPOSITION_HEADER[:FIXED_COLUMNS]
+    if any(x.get("area_n") for x in level.res):
+        fixed = tuple("Area (N)" if h == "Area / RSF" else h for h in fixed)
+    return fixed + tuple(_STAT_HEADERS[k] for k in _stats_of(level, stats))
 
 
 def composition_table(level, weights, stats=None):

@@ -635,27 +635,45 @@
      the source's own area, wins over the drawn shape's area; no exponent = the plain ratio). With the
      photon energy the term is relative to C 1s, without it absolute */
   V.AVANTAGE_REF_KE = 1118.0;      /* imfp.AVANTAGE_REF_KE */
+  /* the energy term a component carries of its own, as a function of kinetic energy (quant._term_factor) */
+  function termFactor(c) {
+    if (c.mfp === 'tpp2m') {                 /* ALTHERMO1: the TPP-2M mean free path (null outside its range) */
+      return function (ke) {
+        var lam = V.imfpNm(ke), ref = V.imfpNm(V.AVANTAGE_REF_KE);
+        return lam && ref ? Math.pow(V.AVANTAGE_REF_KE, 0.6) * lam / ref : null;
+      };
+    }
+    var e = c.ecsf || 0;
+    return e && c.ke > 0 ? function (ke) { return Math.pow(ke, e); } : null;
+  }
+  /* Avantage's Area (N) of one region, or null unless every counted component has its own term (quant._area_n) */
+  function areaN(comps) {
+    var total = 0;
+    for (var i = 0; i < comps.length; i++) {
+      var v = V.compTerm(comps[i]);
+      if (v === null) continue;
+      var f = termFactor(comps[i]);
+      if (!(f && f(comps[i].ke))) return null;
+      total += v;
+    }
+    return total || null;
+  }
   V.compTerm = function (c, hv) {
     if (!(c.rsf && c.rsf > 0)) return null;
     var area = c.area_p !== undefined && c.area_p !== null ? c.area_p : c.area;
     if (area === null || area === undefined) return null;
     if (c.tx > 0) area = area / c.tx;        /* Avantage's TXFN, divided out as well */
-    var e = c.ecsf || 0, factor = null;
-    if (c.mfp === 'tpp2m') {                 /* ALTHERMO1: the TPP-2M mean free path (null outside its range: plain ratio) */
-      factor = function (ke) {
-        var lam = V.imfpNm(ke), ref = V.imfpNm(V.AVANTAGE_REF_KE);
-        return lam && ref ? Math.pow(V.AVANTAGE_REF_KE, 0.6) * lam / ref : null;
-      };
-    } else if (e && c.ke > 0) factor = function (ke) { return Math.pow(ke, e); };
+    var factor = termFactor(c);
     if (!factor) return area / c.rsf;
     var term = hv === null || hv === undefined ? factor(c.ke) : relativeTerm(factor, c.ke, hv);
     return term ? area / (c.rsf * term) : area / c.rsf;
   };
   V.quantNormalise = function (rows, include, transmission, rsfTable, rsfLibrary) {
+    var absolute = [];
     var out = rows.map(function (row, i) {
       var area = transmission && row.area_t !== null && row.area_t !== undefined ? row.area_t : row.area;
       var res = { corrected: null, at: null, why: '', rsfSource: null, rsfAnode: null, rsfValue: null,
-                 imfpNm: null, kePowerFactor: null, term: null };
+                 imfpNm: null, kePowerFactor: null, term: null, areaN: false };
       if (include && include[i] === false) { res.why = 'not included'; return res; }
       if (V.quantSource.casa && row.casa_why) { res.why = row.casa_why; return res; }   /* no CasaXPS number: never mixed */
       if (V.quantSource.casa && row.casa_pct !== undefined && row.casa_pct !== null) {
@@ -671,7 +689,10 @@
         var t = V.compTerm(c, row.photon_energy);
         return a + (t === null ? 0 : t);
       }, 0);
-      if (compTotal > 0) { res.corrected = compTotal; res.rsfSource = 'component'; return res; }
+      if (compTotal > 0) {
+        res.corrected = compTotal; res.rsfSource = 'component'; absolute[i] = areaN(row.components);
+        return res;
+      }
       if (rsfTable && rsfTable.length) {
         var library = rsfLibrary || 'scofield';
         var baseLibrary = IMFP_LIBRARIES[library] || library;
@@ -706,13 +727,26 @@
     });
     var total = out.reduce(function (a, x) { return a + (x.corrected === null ? 0 : x.corrected); }, 0);
     out.forEach(function (x) { if (x.corrected !== null && total > 0) x.at = 100 * x.corrected / total; });
+    showAreaN(out, absolute);
     return out;
   };
   V.RSF_LIBRARY_SHORT = { scofield: 'Scofield', kratos_f1s: 'Kratos F1s',
                           scofield_tpp2m: 'Scofield×TPP-2M', scofield_tpp2m_casa: 'Scofield×TPP-2M (CasaXPS)', scofield_ke06: 'Scofield×KE^0.6' };
+  /* quant._show_area_n: Area (N) in the column when every counted region has one in proportion to the
+     values the percentages came from; the percentages are already set */
+  function showAreaN(out, absolute) {
+    var ratios = [];
+    for (var i = 0; i < out.length; i++) {
+      if (out[i].corrected === null) continue;
+      if (!absolute[i]) return;
+      ratios.push(absolute[i] / out[i].corrected);
+    }
+    if (!ratios.every(function (r) { return Math.abs(r - ratios[0]) <= 1e-3 * ratios[0]; })) return;
+    out.forEach(function (x, i) { if (x.corrected !== null) { x.corrected = absolute[i]; x.areaN = true; } });
+  }
   function rsfSourceText(x) {
     if (!x.rsfSource) return '';
-    if (x.rsfSource === 'component') return "components' own RSF";
+    if (x.rsfSource === 'component') return "components' own RSF" + (x.areaN ? ', Area (N)' : '');
     var label = V.RSF_LIBRARY_SHORT[x.rsfSource] || x.rsfSource;
     return label + ', ' + x.rsfAnode + ' Kα (' + sig6(x.rsfValue) + ')';
   }
@@ -2612,7 +2646,7 @@
           h('td', null, cb), h('td', { text: name }), h('td', { text: row.background }),
           h('td', { class: 'num', text: rsfCell }),
           h('td', { class: 'num', text: area === null || area === undefined ? '' : Math.round(area).toLocaleString('en-US') + (row.basis === 'components' ? ' *' : '') }),
-          h('td', { class: 'num', text: x.corrected === null ? '' : (V.rowHasCasa(row) ? x.corrected.toFixed(2) : Math.round(x.corrected).toLocaleString('en-US')) }),
+          h('td', { class: 'num', text: x.corrected === null ? '' : (V.rowHasCasa(row) ? x.corrected.toFixed(2) : x.areaN ? String(+x.corrected.toPrecision(4)) : Math.round(x.corrected).toLocaleString('en-US')) }),
           h('td', { class: 'num', text: x.at === null ? (x.why && x.why !== 'not included' ? x.why : '') : x.at.toFixed(1) })));
         if (x.at !== null) {
           V.quantStates(row, x.at).forEach(function (st) {
@@ -2622,7 +2656,7 @@
         }
       });
       var head = h('tr', null, h('th'), h('th', { text: 'Region' }), h('th', { text: 'Background' }), h('th', { class: 'num', text: 'RSF' }),
-        h('th', { class: 'num', text: 'Area (counts/s·eV)' }), h('th', { class: 'num', text: gCasa ? 'CasaXPS %At' : 'Area ÷ RSF' }), h('th', { class: 'num', text: 'at %' }));
+        h('th', { class: 'num', text: 'Area (counts/s·eV)' }), h('th', { class: 'num', text: gCasa ? 'CasaXPS %At' : res.some(function (x) { return x.areaN; }) ? 'Area (N)' : 'Area ÷ RSF' }), h('th', { class: 'num', text: 'at %' }));
       box.appendChild(h('div', { class: 'scroll' }, h('table', { class: 'grid quant' }, h('thead', null, head), tb)));
       if (g.entries.some(function (e) { return e.row.basis === 'components'; })) {
         box.appendChild(h('p', { class: 'muted small', text: '* the sum of the fitted components, because the background of that region is not reproduced here.' }));
