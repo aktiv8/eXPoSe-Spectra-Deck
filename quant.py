@@ -189,6 +189,32 @@ def _relative(factor, at, hv):
     return f / ref if f and ref else None
 
 
+def _term_factor(c):
+    """The energy term a component carries of its own, as a function of
+    kinetic energy, or None."""
+    if c.get("mfp") == "tpp2m":
+        return imfp.avantage_energy_term    # None outside TPP-2M's range
+    ecsf, ke = c.get("ecsf") or 0.0, c.get("ke")
+    if ecsf and ke and ke > 0:
+        return lambda e: e ** ecsf
+    return None
+
+
+def _area_n(comps):
+    """Avantage's Area (N) of one region (its absolute ``comp_term``s), or
+    None unless every counted component has its own, computable term."""
+    total = 0.0
+    for c in comps:
+        value = comp_term(c)
+        if value is None:
+            continue
+        factor = _term_factor(c)
+        if not (factor and factor(c.get("ke"))):
+            return None
+        total += value
+    return total or None
+
+
 def comp_term(c, photon_energy=None):
     """``area / (RSF x energy term)`` of one component. With ``photon_energy``
     the term is relative to its value at C 1s (``MFP_REF_BE``), which is what
@@ -215,13 +241,8 @@ def comp_term(c, photon_energy=None):
         return None
     if c.get("tx") and c["tx"] > 0:      # Avantage's TXFN: divided out as well
         area = area / c["tx"]
-    ecsf, ke = c.get("ecsf") or 0.0, c.get("ke")
-    if c.get("mfp") == "tpp2m":
-        factor = imfp.avantage_energy_term  # None outside TPP-2M's range
-    elif ecsf and ke and ke > 0:
-        def factor(e):
-            return e ** ecsf
-    else:
+    factor, ke = _term_factor(c), c.get("ke")
+    if not factor:
         return area / rsf
     term = factor(ke) if photon_energy is None \
         else _relative(factor, ke, photon_energy)
@@ -277,9 +298,10 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
        validity range, the row honestly falls back to the plain,
        uncorrected Scofield value and ``rsf_source = "scofield"``, never a
        silently-wrong extrapolation."""
-    out = []
+    out, absolute = [], []
     for i, row in enumerate(rows):
-        res = {"corrected": None, "at_pct": None, "why": "",
+        absolute.append(None)
+        res = {"corrected": None, "at_pct": None, "why": "", "area_n": False,
                "rsf_source": None, "rsf_anode": None, "rsf_value": None,
                "imfp_nm": None, "ke_power_factor": None, "term": None}
         area = row.get("area_t") if transmission and \
@@ -310,6 +332,7 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
             if comp_total > 0:
                 res["corrected"] = comp_total
                 res["rsf_source"] = "component"
+                absolute[i] = _area_n(row.get("components") or [])
             elif rsf_table:
                 base_library = _IMFP_LIBRARIES.get(rsf_library, rsf_library)
                 value = rsf_lib.rsf_of(row.get("region"), rsf_table,
@@ -351,7 +374,24 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
     for x in out:
         if x["corrected"] is not None and total > 0:
             x["at_pct"] = 100.0 * x["corrected"] / total
+    _show_area_n(out, absolute)
     return out
+
+
+def _show_area_n(results, absolute):
+    """Put Avantage's Area (N) in ``corrected`` (``area_n`` True) when every
+    counted region of the level has one and they are in proportion to the
+    values the percentages were taken from -- so not beside a recorded factor,
+    nor across photon energies or two kinds of term. The percentages are
+    already set and do not change."""
+    counted = [(x, a) for x, a in zip(results, absolute)
+               if x["corrected"] is not None]
+    if not counted or any(a is None for _x, a in counted):
+        return
+    first = counted[0][1] / counted[0][0]["corrected"]
+    if all(abs(a / x["corrected"] - first) <= 1e-3 * first for x, a in counted):
+        for x, a in counted:
+            x["corrected"], x["area_n"] = a, True
 
 
 def states(row, at_pct=None):
@@ -395,7 +435,7 @@ def _rsf_source_text(x):
     if not src:
         return ""
     if src == "component":
-        return "components' own RSF"
+        return "components' own RSF" + (", Area (N)" if x.get("area_n") else "")
     label = rsf_lib.LIBRARY_SHORT.get(src, src)
     return f"{label}, {x['rsf_anode']} Kα ({_g(x['rsf_value'])})"
 
