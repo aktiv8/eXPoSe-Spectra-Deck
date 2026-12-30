@@ -623,26 +623,39 @@
      they reuse the "scofield" rows verbatim, then multiply by a kinetic-
      energy-dependent factor (see V.imfpNm/V.kePowerFactor above). */
   var IMFP_LIBRARIES = { scofield_tpp2m: 'scofield', scofield_tpp2m_casa: 'scofield', scofield_ke06: 'scofield' };
+  /* every kinetic-energy term is relative to its value at C 1s, so that it shares a scale with a recorded
+     factor, which has none (quant.MFP_REF_BE); null when it cannot be computed at either energy */
+  V.MFP_REF_BE = 285.0;
+  function relativeTerm(factor, ke, hv) {
+    var refKe = (hv || 0) - V.MFP_REF_BE;
+    var f = factor(ke), ref = refKe > 0 ? factor(refKe) : null;
+    return f && ref ? f / ref : null;
+  }
   /* mirrors quant.comp_term: area / (RSF x KE^ECSF), or / (RSF x TPP-2M path) for mfp 'tpp2m', of one component (Avantage's Area (N); area_p,
-     the source's own area, wins over the drawn shape's area; no exponent = the plain ratio) */
+     the source's own area, wins over the drawn shape's area; no exponent = the plain ratio). With the
+     photon energy the term is relative to C 1s, without it absolute */
   V.AVANTAGE_REF_KE = 1118.0;      /* imfp.AVANTAGE_REF_KE */
-  V.compTerm = function (c) {
+  V.compTerm = function (c, hv) {
     if (!(c.rsf && c.rsf > 0)) return null;
     var area = c.area_p !== undefined && c.area_p !== null ? c.area_p : c.area;
     if (area === null || area === undefined) return null;
     if (c.tx > 0) area = area / c.tx;        /* Avantage's TXFN, divided out as well */
-    var e = c.ecsf || 0;
+    var e = c.ecsf || 0, factor = null;
     if (c.mfp === 'tpp2m') {                 /* ALTHERMO1: the TPP-2M mean free path (null outside its range: plain ratio) */
-      var lam = V.imfpNm(c.ke), ref = V.imfpNm(V.AVANTAGE_REF_KE);
-      if (lam && ref) return area / (c.rsf * Math.pow(V.AVANTAGE_REF_KE, 0.6) * lam / ref);
-    } else if (e && c.ke > 0) return area / (c.rsf * Math.pow(c.ke, e));
-    return area / c.rsf;
+      factor = function (ke) {
+        var lam = V.imfpNm(ke), ref = V.imfpNm(V.AVANTAGE_REF_KE);
+        return lam && ref ? Math.pow(V.AVANTAGE_REF_KE, 0.6) * lam / ref : null;
+      };
+    } else if (e && c.ke > 0) factor = function (ke) { return Math.pow(ke, e); };
+    if (!factor) return area / c.rsf;
+    var term = hv === null || hv === undefined ? factor(c.ke) : relativeTerm(factor, c.ke, hv);
+    return term ? area / (c.rsf * term) : area / c.rsf;
   };
   V.quantNormalise = function (rows, include, transmission, rsfTable, rsfLibrary) {
     var out = rows.map(function (row, i) {
       var area = transmission && row.area_t !== null && row.area_t !== undefined ? row.area_t : row.area;
       var res = { corrected: null, at: null, why: '', rsfSource: null, rsfAnode: null, rsfValue: null,
-                 imfpNm: null, kePowerFactor: null };
+                 imfpNm: null, kePowerFactor: null, term: null };
       if (include && include[i] === false) { res.why = 'not included'; return res; }
       if (V.quantSource.casa && row.casa_why) { res.why = row.casa_why; return res; }   /* no CasaXPS number: never mixed */
       if (V.quantSource.casa && row.casa_pct !== undefined && row.casa_pct !== null) {
@@ -655,7 +668,7 @@
         return res;
       }
       var compTotal = (row.components || []).reduce(function (a, c) {
-        var t = V.compTerm(c);
+        var t = V.compTerm(c, row.photon_energy);
         return a + (t === null ? 0 : t);
       }, 0);
       if (compTotal > 0) { res.corrected = compTotal; res.rsfSource = 'component'; return res; }
@@ -672,13 +685,15 @@
                      && row.be_lo !== null && row.be_lo !== undefined
                      && row.be_hi !== null && row.be_hi !== undefined)
               ? row.photon_energy - (row.be_lo + row.be_hi) / 2 : null;
-            var factor = library === 'scofield_tpp2m' ? V.imfpNm(ke)
-              : library === 'scofield_tpp2m_casa' ? V.imfpNmCasa(ke) : V.kePowerFactor(ke);
-            if (factor) {
-              value = value * factor;
+            var factor = library === 'scofield_tpp2m' ? V.imfpNm
+              : library === 'scofield_tpp2m_casa' ? V.imfpNmCasa : V.kePowerFactor;
+            var term = relativeTerm(factor, ke, row.photon_energy);
+            if (term) {
+              value = value * term;
               source = library;
-              if (library === 'scofield_tpp2m' || library === 'scofield_tpp2m_casa') res.imfpNm = factor;
-              else res.kePowerFactor = factor;
+              res.term = term;
+              if (library === 'scofield_tpp2m' || library === 'scofield_tpp2m_casa') res.imfpNm = factor(ke);
+              else res.kePowerFactor = factor(ke);
             }
           }
           res.corrected = area / value; res.rsfSource = source;
@@ -704,13 +719,14 @@
   /* the chemical states of one row: each one's share of the positive component area */
   V.quantStates = function (row, at) {
     var groups = [], by = {}, comps = row.components || [];
-    /* a region quantified from its components' own RSFs shares out by area / (RSF x KE^ECSF), as quant.states */
+    /* a region quantified from its components' own RSFs shares out by area / (RSF x energy term), as quant.states */
+    var hv = row.photon_energy;
     var weighted = !(row.rsf && row.rsf > 0) && comps.length > 0 &&
-      comps.every(function (c) { return V.compTerm(c) !== null; });
+      comps.every(function (c) { return V.compTerm(c, hv) !== null; });
     comps.forEach(function (c) {
       var g = by[c.gk];
       if (!g) { g = by[c.gk] = { name: c.state, area: 0 }; groups.push(g); }
-      g.area += Math.max(0, weighted ? V.compTerm(c) : (c.area || 0));
+      g.area += Math.max(0, weighted ? V.compTerm(c, hv) : (c.area || 0));
     });
     var tot = groups.reduce(function (a, g) { return a + g.area; }, 0);
     if (!(tot > 0)) return [];

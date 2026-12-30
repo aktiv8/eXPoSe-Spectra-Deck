@@ -705,10 +705,10 @@ def _rsf_note(sample):
     substitute RSF (``quant.normalise``'s ``rsf_source`` -- "component" is
     not noted here, since that is the file's own cross-referenced data, just
     read from a different place, not a substitute). When the substitute is
-    one of the IMFP-corrected Scofield tiers (``x["imfp_nm"]``/
-    ``x["ke_power_factor"]`` set), the note also says what kinetic-energy
-    factor was used, so a reader sees exactly what was assumed, not just a
-    combined number."""
+    one of the IMFP-corrected Scofield tiers (``x["term"]`` set), the note
+    also says what kinetic-energy factor was used and what it was relative
+    to, so a reader sees exactly what was assumed, not just a combined
+    number."""
     seen = set()
     for level in sample.levels:
         for e, x in zip(level.entries, level.res):
@@ -724,16 +724,18 @@ def _rsf_note(sample):
             if x.get("imfp_nm"):
                 matrix = (" (CasaXPS's own matrix)"
                           if src == "scofield_tpp2m_casa" else "")
-                extra = (f", scaled by a TPP-2M mean free path{matrix} of "
-                        f"{x['imfp_nm']:.3g} nm at that line's own "
-                        "kinetic energy")
+                extra = (f", scaled by {x['term']:.4g}: a TPP-2M mean free "
+                        f"path{matrix} of {x['imfp_nm']:.3g} nm at that "
+                        "line's own kinetic energy, relative to that at C 1s "
+                        f"({quant.MFP_REF_BE:g} eV)")
             elif x.get("ke_power_factor"):
-                extra = (", scaled by (kinetic energy)^0.6 -- Thermo "
-                        "Avantage's own convention")
+                extra = (f", scaled by {x['term']:.4g}: (kinetic energy)^0.6 "
+                        "-- Thermo Avantage's own convention -- relative to "
+                        f"its value at C 1s ({quant.MFP_REF_BE:g} eV)")
             sample.notes.append(
                 f"{region}'s sensitivity factor is not recorded in "
                 f"{sample.label}; the {lib_label} library's value "
-                f"({x['rsf_value']:g}, {x['rsf_anode']} Kα) is used "
+                f"({x['rsf_value']:.4g}, {x['rsf_anode']} Kα) is used "
                 f"instead{extra}.")
 
 

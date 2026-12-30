@@ -754,8 +754,10 @@ def build_chapters(doc):
         "records none (off by default): the file’s own factor is always used "
         "first, then the factors of its components, and only then a reference "
         "table (Scofield, Kratos Axis F 1s, or Scofield with a TPP-2M or KE^0.6 "
-        "mean-free-path correction). A substituted value is always labelled as "
-        "such, never shown as though the file had recorded it.",
+        "mean-free-path correction, taken relative to its value at C 1s, "
+        "285 eV, so that it shares a scale with the factors in the file). A "
+        "substituted value is always labelled as such, never shown as though "
+        "the file had recorded it.",
         "Show picks a depth level; a sample with two or more levels opens on a "
         "depth profile (by element, by chemical state, or state share).",
         "Divide out the transmission function applies the file’s transmission "
@@ -2002,7 +2004,10 @@ def build_chapters(doc):
         "monochromated Al source), by the transmission function at the peak "
         "(unless the file says it was already removed, which gives TXFN 1.00) "
         "and by an energy term: the TPP-2M mean free path for ALTHERMO1, a "
-        "power of the kinetic energy (KE^0.6) for the Scofield libraries. A "
+        "power of the kinetic energy (KE^0.6) for the Scofield libraries. The "
+        "energy term is taken relative to its value at C 1s (285 eV), so the "
+        "atomic percentages are Avantage’s while the Area / RSF column is on "
+        "the scale of a factor with no term, not Avantage’s Area (N). A "
         "peak typed in by hand, such as a satellite, carries Avantage’s "
         "default factor of 1 and is counted as Avantage counts it."
     )

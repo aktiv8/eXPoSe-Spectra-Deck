@@ -324,10 +324,11 @@ class TestRsfFallback(unittest.TestCase):
                               rsf_library="scofield_tpp2m")
         lam = imfp.imfp_nm(1486.6 - 75.0)
         self.assertIsNotNone(lam)
+        rel = lam / imfp.imfp_nm(1486.6 - 285.0)
         self.assertEqual(out[0]["rsf_source"], "scofield_tpp2m")
         self.assertAlmostEqual(out[0]["imfp_nm"], lam)
-        self.assertAlmostEqual(out[0]["rsf_value"], 15.45 * lam)
-        self.assertAlmostEqual(out[0]["corrected"], 100.0 / (15.45 * lam))
+        self.assertAlmostEqual(out[0]["rsf_value"], 15.45 * rel)
+        self.assertAlmostEqual(out[0]["corrected"], 100.0 / (15.45 * rel))
         self.assertIsNone(out[0]["ke_power_factor"])
 
     def test_scofield_tpp2m_casa_uses_casaxps_matrix_without_a_limit(self):
@@ -339,7 +340,9 @@ class TestRsfFallback(unittest.TestCase):
         lam = imfp.casa_imfp_nm(1486.6 - 75.0)
         self.assertEqual(out[0]["rsf_source"], "scofield_tpp2m_casa")
         self.assertAlmostEqual(out[0]["imfp_nm"], lam)
-        self.assertAlmostEqual(out[0]["rsf_value"], 15.45 * lam)
+        self.assertAlmostEqual(
+            out[0]["rsf_value"],
+            15.45 * lam / imfp.casa_imfp_nm(1486.6 - 285.0))
         # KE 45.6 eV: the average-matrix tier refuses, CasaXPS's has no floor
         low = dict(row, be_lo=1436.0, be_hi=1446.0)
         out = quant.normalise([low], rsf_table=self.RSF_TABLE,
@@ -375,7 +378,9 @@ class TestRsfFallback(unittest.TestCase):
         factor = imfp.ke_power_factor(1486.6 - 75.0)
         self.assertEqual(out[0]["rsf_source"], "scofield_ke06")
         self.assertAlmostEqual(out[0]["ke_power_factor"], factor)
-        self.assertAlmostEqual(out[0]["rsf_value"], 15.45 * factor)
+        self.assertAlmostEqual(
+            out[0]["rsf_value"],
+            15.45 * factor / imfp.ke_power_factor(1486.6 - 285.0))
         self.assertIsNone(out[0]["imfp_nm"])
 
     def test_kratos_f1s_is_never_imfp_corrected(self):
@@ -401,6 +406,85 @@ class TestRsfFallback(unittest.TestCase):
         r = [row for row in rows[1:] if row[3] == "Pt 4f"][0]
         self.assertIn("Scofield", r[-1])
         self.assertIn("Al", r[-1])
+
+
+class TestEnergyTermIsRelativeToC1s(unittest.TestCase):
+    """A recorded factor carries no energy term, so a term applied to any
+    other factor must be 1 at C 1s (285 eV), or the two are on different
+    scales (KE^0.6 is about 70, a mean free path a few nm)."""
+
+    HV = 1486.6
+    TABLE = [{"library": "scofield", "anode": "Al", "line": "C 1s",
+              "rsf": 1.0},
+             {"library": "scofield", "anode": "Al", "line": "Pt 4f",
+              "rsf": 15.45}]
+    TERMS = {"scofield_ke06": imfp.ke_power_factor,
+             "scofield_tpp2m": imfp.imfp_nm,
+             "scofield_tpp2m_casa": imfp.casa_imfp_nm}
+
+    def recorded(self, area=100.0, rsf=1.0):
+        return {"region": "C 1s", "area": area, "rsf": rsf,
+                "photon_energy": self.HV, "be_lo": 280.0, "be_hi": 290.0,
+                "components": []}
+
+    def library(self, region, be, area=100.0):
+        return {"region": region, "area": area, "rsf": 0.0,
+                "photon_energy": self.HV, "be_lo": be - 5.0,
+                "be_hi": be + 5.0, "components": []}
+
+    def test_a_library_line_at_c1s_weighs_as_a_recorded_one(self):
+        for lib in self.TERMS:
+            with self.subTest(lib):
+                out = quant.normalise(
+                    [self.recorded(), self.library("C 1s", 285.0)],
+                    rsf_table=self.TABLE, rsf_library=lib)
+                self.assertEqual(out[1]["rsf_source"], lib)
+                self.assertAlmostEqual(out[1]["rsf_value"], 1.0)
+                self.assertAlmostEqual(out[0]["at_pct"], 50.0)
+
+    def test_another_line_takes_the_ratio_of_the_terms(self):
+        for lib, term in self.TERMS.items():
+            with self.subTest(lib):
+                out = quant.normalise(
+                    [self.recorded(), self.library("Pt 4f", 75.0, 1000.0)],
+                    rsf_table=self.TABLE, rsf_library=lib)
+                rel = term(self.HV - 75.0) / term(self.HV - 285.0)
+                self.assertAlmostEqual(out[1]["term"], rel)
+                self.assertAlmostEqual(out[1]["rsf_value"], 15.45 * rel)
+                pt = 1000.0 / (15.45 * rel)
+                self.assertAlmostEqual(out[1]["at_pct"],
+                                       100.0 * pt / (100.0 + pt))
+
+    def test_a_component_with_its_own_term_weighs_as_a_recorded_one(self):
+        for own in ({"ecsf": 0.6}, {"mfp": "tpp2m"}):
+            with self.subTest(own):
+                comp = dict({"area": 100.0, "rsf": 1.0,
+                             "ke": self.HV - 285.0}, **own)
+                row = dict(self.recorded(rsf=0.0), region="Si 2p",
+                           components=[comp])
+                out = quant.normalise([self.recorded(), row])
+                self.assertEqual(out[1]["rsf_source"], "component")
+                self.assertAlmostEqual(out[0]["at_pct"], 50.0)
+
+    def test_a_peak_outside_tpp2m_weighs_like_its_neighbour(self):
+        # 30 eV is below TPP-2M's range, so that peak has no term: beside
+        # an absolute one it counted some seventy times too much
+        comps = [{"name": "a", "area": 100.0, "rsf": 1.0, "mfp": "tpp2m",
+                  "ke": self.HV - 285.0},
+                 {"name": "b", "area": 100.0, "rsf": 1.0, "mfp": "tpp2m",
+                  "ke": 30.0}]
+        row = dict(self.recorded(rsf=0.0), components=comps)
+        self.assertEqual([round(s["at_pct"], 6)
+                          for s in quant.states(row, 100.0)], [50.0, 50.0])
+
+    def test_recorded_factors_are_left_as_they_are(self):
+        rows = [self.recorded(100.0, 0.278),
+                dict(self.recorded(300.0, 0.78), region="O 1s")]
+        for lib in self.TERMS:
+            out = quant.normalise(rows, rsf_table=self.TABLE,
+                                  rsf_library=lib)
+            self.assertAlmostEqual(out[0]["corrected"], 100.0 / 0.278)
+            self.assertAlmostEqual(out[1]["corrected"], 300.0 / 0.78)
 
 
 class TestStates(unittest.TestCase):
