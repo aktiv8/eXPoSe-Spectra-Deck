@@ -168,6 +168,41 @@ def fitted(sample="PET"):
     return r
 
 
+def flat(r, level=140.0, noise=8.0):
+    """``r`` with no structure: a high level and a little noise."""
+    r.counts = [level + noise * ((i * 7) % 11) / 10.0
+                for i in range(len(r.energy))]
+    return r
+
+
+@unittest.skipUnless(HAVE, "needs python-docx, matplotlib and numpy")
+class IntensityRangeTest(unittest.TestCase):
+    def test_a_spectrum_with_a_real_peak_starts_at_zero(self):
+        lo, hi, raised = sss.y_range(item())
+        self.assertEqual((lo, raised), (0.0, False))
+        self.assertGreater(hi, 6000.0)
+
+    def test_noise_on_a_high_level_fills_the_figure(self):
+        it = item(flat(region()))
+        y = sss.intensity(it.region)[0]
+        lo, hi, raised = sss.y_range(it)
+        span = max(y) - min(y)
+        self.assertTrue(raised)
+        self.assertTrue(min(y) - span <= lo < min(y))
+        self.assertTrue(max(y) < hi <= max(y) + span)
+        self.assertGreater(span / (hi - lo), 0.5)
+
+    def test_components_stand_on_the_background_of_a_raised_axis(self):
+        r = flat(fitted())
+        cols = dict(sss._columns(item(r), True))
+        bg, comp = cols["Background"], cols["C-C"]
+        inside = [i for i, v in enumerate(bg) if v == v]
+        self.assertTrue(inside)
+        self.assertTrue(all(comp[i] >= bg[i] - 1e-6 for i in inside))
+        plain = dict(sss._columns(item(fitted()), True))
+        self.assertLess(plain["C-C"][inside[0]], plain["Background"][inside[0]])
+
+
 @unittest.skipUnless(HAVE, "needs python-docx, matplotlib and numpy")
 class PeakTableTest(unittest.TestCase):
     def test_one_row_per_fitted_component_with_concentration(self):
@@ -433,6 +468,22 @@ class ExcelTest(unittest.TestCase):
     def test_survey_energy_axis_has_little_empty_room(self):
         self.assertEqual(sss._round_axis([-5.0, 1350.0]), (0.0, 1400.0, 200.0))
         self.assertEqual(sss._round_axis([278.1, 298.0]), (278.0, 298.0, 2.0))
+
+    def test_noise_on_a_high_level_raises_the_chart_axis(self):
+        self.fill([item(flat(region()))])
+        with zipfile.ZipFile(self.out) as z:
+            xml = next(z.read(n) for n in z.namelist()
+                       if n.startswith("xl/charts/chart") and n.endswith(".xml")
+                       and b"'1 C 1s'!" in z.read(n))
+        from lxml import etree
+        ns = {"c": sss.NS_C}
+        yax = etree.fromstring(xml).findall(".//c:valAx", ns)[1]
+        lo = float(yax.find("c:scaling/c:min", ns).get("val"))
+        hi = float(yax.find("c:scaling/c:max", ns).get("val"))
+        step = float(yax.find("c:majorUnit", ns).get("val"))
+        self.assertTrue(120.0 < lo <= 140.0, lo)       # counts/s: 140 - 148
+        self.assertTrue(148.0 <= hi < 170.0, hi)
+        self.assertEqual((lo % step, hi % step), (0, 0))
 
     def test_same_region_name_twice_gets_two_sheets(self):
         wb = self.fill([item(region("C 1s", "PET")),
