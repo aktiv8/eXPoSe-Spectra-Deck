@@ -125,12 +125,40 @@ class FactsTest(unittest.TestCase):
         y, unit = sss.intensity(r)
         self.assertEqual((y, unit), (r.counts, "Counts"))
 
-    def test_shift_and_its_opposite(self):
-        i = shifted(region(), 1.25)
-        self.assertEqual(sss.shift_text(i), "+1.25")
-        self.assertEqual(sss.voltage_shift_text(i), "-1.25")
+    def test_the_shift_is_in_binding_energy(self):
+        self.assertEqual(sss.shift_text(shifted(region(), 1.25)), "+1.25")
         self.assertEqual(sss.shift_text(item()), "0")
-        self.assertEqual(sss.voltage_shift_text(item()), "0")
+
+    def test_no_correction_no_corrected_axis(self):
+        for tiny in (0.0, 0.001, -0.004):
+            self.assertEqual(sss.axis_label(shifted(region(), tiny)),
+                             "Binding energy (eV)", tiny)
+
+    def test_the_named_instruments_and_silver_settle_the_source(self):
+        for name in ("K-Alpha", "K-Alpha+", "NEXSA", "Nexsa G2"):
+            for anode in ("", "Al", "Al Kα"):
+                self.assertEqual(sss.source_choice(anode, name),
+                                 "Al Kα monochromatic", (anode, name))
+        self.assertEqual(sss.source_choice("Al Kα", "AXIS Ultra"), "")
+        self.assertEqual(sss.source_choice("Ag", "AXIS Supra"),
+                         "Ag Lα monochromatic")
+
+    def test_an_auger_spectrum_is_on_kinetic_energy(self):
+        i = item(region("C KLL"))
+        self.assertAlmostEqual(sss.x_values(i)[0], 1486.6 - 295.0)
+        self.assertEqual(sss.axis_label(i), "Kinetic energy (eV)")
+        self.assertEqual(sss.comment_text(i), "Energy scale as measured.")
+        i = shifted(region("C KLL"), 0.2)
+        self.assertAlmostEqual(sss.x_values(i)[0], 1486.6 - 295.2)
+        self.assertEqual(sss.axis_label(i), "Corrected kinetic energy (eV)")
+        self.assertEqual(sss.shift_text(i), "+0.20")
+        sss.number([i])
+        with tempfile.TemporaryDirectory() as d:
+            [path] = sss.write_data_files(d, [i])
+            with open(path, encoding="utf-8") as fh:
+                head, first = fh.read().splitlines()[:2]
+        self.assertTrue(head.startswith("Kinetic Energy (eV)"), head)
+        self.assertTrue(first.startswith("1191.6\t"), first)
 
     def test_dropdown_values_only_when_the_file_says_so(self):
         self.assertEqual(sss.source_choice("Al Kα (mono)"),
@@ -303,7 +331,8 @@ class WordTest(unittest.TestCase):
         self.fill([survey_item(), item(), item(region("O 1s", start=540.0))])
         text = doc_text(self.out)
         for k, sid in enumerate(("A01_Survey", "A02_C1s", "A03_O1s"), 1):
-            self.assertIn(f"Figure {k}. ", text)
+            # no caption under the picture; the IDs are in the guide
+            self.assertNotIn(f"Spectrum ID {sid}", text)
             self.assertIn(sid, text)
         self.assertNotIn("Insert survey here", text)
         self.assertNotIn("Insert high-resolution spectrum here", text)
@@ -350,7 +379,7 @@ class WordTest(unittest.TestCase):
                          for c in tr.findall(qn("w:tc")))
                 for tr in guide.findall(qn("w:tr"))][2:]
         self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0], "A01_C1s|C 1s|-1.25|1|0|")
+        self.assertEqual(rows[0], "A01_C1s|C 1s|+1.25|1|0|")
 
     def test_shift_statement(self):
         self.fill([shifted(region(), 1.25)],

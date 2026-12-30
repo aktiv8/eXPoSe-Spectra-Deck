@@ -131,16 +131,50 @@ def _binding(r):
     return (r.energy_label or "").lower().startswith("binding")
 
 
+#: an Auger spectrum by its name ("C KLL", "Cu LMM"): the journal wants it
+#: on kinetic energy
+_AUGER = re.compile(r"KLL|KLV|KVV|LMM|LMV|LVV|MNN|MNV|MVV|NOO|NVV|auger", re.I)
+
+
+def kinetic_hv(it):
+    """The measured photon energy, for an Auger spectrum that the file holds
+    in binding energy; None for any other."""
+    r = it.region
+    auger = _AUGER.search(r.name or "") or _AUGER.search(it.raw.name or "")
+    if not (auger and _binding(r) and r.photon_energy):
+        return None
+    # the display copy moves its photon energy with the shift
+    return r.photon_energy - float(getattr(r, "shift_applied", 0.0) or 0.0)
+
+
+def binding_shown(it):
+    """Whether the spectrum is written on a binding-energy axis."""
+    return _binding(it.region) and kinetic_hv(it) is None
+
+
+def x_values(it):
+    """The energies as plotted."""
+    hv = kinetic_hv(it)
+    e = it.region.energy
+    return list(e) if hv is None else [hv - v for v in e]
+
+
 def axis_label(it):
     r = it.region
+    corrected = shift_value(it) != 0
+    if kinetic_hv(it) is not None:
+        return ("Corrected kinetic energy (eV)" if corrected
+                else "Kinetic energy (eV)")
     if _binding(r):
-        return ("Corrected binding energy (eV)" if r.shift_applied
+        return ("Corrected binding energy (eV)" if corrected
                 else "Binding energy (eV)")
     return f"{r.energy_label} ({r.energy_units})"
 
 
 def shift_value(it):
-    return float(getattr(it.region, "shift_applied", 0.0) or 0.0)
+    v = float(getattr(it.region, "shift_applied", 0.0) or 0.0)
+    # less than the two decimals stated is no correction
+    return v if abs(v) >= 0.005 else 0.0
 
 
 def _signed(v):
@@ -148,17 +182,12 @@ def _signed(v):
 
 
 def shift_text(it):
-    """The journal's "Recommended Energy Scale Shift": added to the measured
-    abscissa to give the plotted one."""
+    """The journal's "Recommended Energy Scale Shift" and "Voltage Shift": added
+    to the measured binding energy to give the plotted one."""
     return _signed(shift_value(it))
 
 
-def voltage_shift_text(it):
-    """The journal's "Voltage Shift": the opposite of the shift."""
-    return _signed(-shift_value(it))
-
-
-def source_choice(anode):
+def source_choice(anode, instrument=""):
     """The template's "Excitation Source" entry for the file's anode name, ""
     when the name does not settle it (an Al anode that is not said to be
     monochromated or not)."""
@@ -166,12 +195,17 @@ def source_choice(anode):
     low = a.lower()
     non = "non-mono" in low or "non mono" in low
     mono = "mono" in low and not non
+    made = (instrument or "").lower()
+    # these instruments have a monochromated Al source only
+    if (("k-alpha" in made or "nexsa" in made)
+            and (not low or low.startswith("al"))):
+        return "Al Kα monochromatic"
     if low.startswith("al"):
         return ("Al Kα monochromatic" if mono else
                 "Al Kα" if non else "")
     if low.startswith("mg"):
         return "" if mono else "Mg Kα"
-    if low.startswith("ag") and mono:
+    if low.startswith("ag"):
         return "Ag Lα monochromatic"
     if low.startswith("cr") and mono:
         return "Cr Kα monochromatic"
@@ -275,7 +309,7 @@ def _accumulation(it):
 def comment_text(it):
     """What the plotted data are."""
     v = shift_value(it)
-    if _binding(it.region):
+    if binding_shown(it) or (v and _binding(it.region)):
         out = (f"Binding energy scale corrected by {v:+.2f} eV." if v
                else "Binding energy scale as measured.")
     else:
@@ -339,13 +373,17 @@ def peak_rows(items):
         total = sum(weights)
         for c, w in zip(comps, weights):
             share[id(c)] = w / total if total > 0 else 0.0
+        hv = kinetic_hv(it)
         for c in comps:
+            be = c.get("be")
+            if be is not None and hv is not None:
+                be = hv - be
             name = c.get("name") or ""
             state = c.get("state") or name
             out.append(dict(
                 base,
                 transition=name if _LEVEL.match(name) else row["region"],
-                energy=f"{c['be']:.1f}" if c.get("be") is not None else "",
+                energy="" if be is None else f"{be:.1f}",
                 fwhm=f"{c['fwhm']:.2f}" if c.get("fwhm") else "",
                 area=_g(c.get("area")),
                 rsf=_g(c.get("rsf") or rsf),
@@ -426,17 +464,20 @@ def figure_png(it, size=None, dpi=300, fits=True):
         fig = Figure(figsize=size, dpi=dpi)
         FigureCanvasAgg(fig)
         ax = fig.add_axes((0.13, 0.13, 0.82, 0.83))
-        x = list(r.energy)
+        x = x_values(it)
         ax.plot(x, y, color="black", linewidth=0.5)
         low, high, raised = y_range(it, fits)
         if fits and r.fit is not None and r.photon_energy:
-            _draw_fit(ax, r, scale, raised)
+            _draw_fit(ax, r, x, scale, raised)
         ax.set_ylim(low, high)
         lo, hi = min(x), max(x)
-        ax.set_xlim((hi, lo) if _binding(r) else (lo, hi))
+        ax.set_xlim((hi, lo) if binding_shown(it) else (lo, hi))
+        hv = kinetic_hv(it)
         for pos, text, kinetic in it.labels:
             if kinetic and _binding(r) and r.photon_energy:
                 pos = r.photon_energy - pos
+            if hv is not None:
+                pos = hv - pos
             if not lo <= pos <= hi:
                 continue
             k = min(range(len(x)), key=lambda i: abs(x[i] - pos))
@@ -474,17 +515,17 @@ _FIT_COLOURS = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00",
                 "#56B4E9")
 
 
-def _draw_fit(ax, r, scale, raised=False):
+def _draw_fit(ax, r, x, scale, raised=False):
     for cv in _curves(r):
         if cv.background is not None:
-            ax.plot(r.energy, [v * scale for v in cv.background],
+            ax.plot(x, [v * scale for v in cv.background],
                     color="#666666", linewidth=0.5, linestyle="--")
         for k, (_comp, vals) in enumerate(cv.components):
-            ax.plot(r.energy,
+            ax.plot(x,
                     [v * scale for v in _component(cv, vals, raised)],
                     color=_FIT_COLOURS[k % len(_FIT_COLOURS)], linewidth=0.6)
         if cv.envelope is not None:
-            ax.plot(r.energy, [v * scale for v in cv.envelope],
+            ax.plot(x, [v * scale for v in cv.envelope],
                     color="#C00000", linewidth=0.5)
 
 
@@ -497,12 +538,17 @@ def write_data_files(folder, items):
     for it in items:
         r = it.raw
         y, unit = intensity(r)
-        head = (f"{'Binding Energy' if _binding(r) else r.energy_label} "
-                f"({r.energy_units})")
+        # an Auger spectrum: the measured kinetic energies
+        hv = None if kinetic_hv(it) is None else r.photon_energy
+        label = ("Kinetic Energy" if hv else
+                 "Binding Energy" if _binding(r) else r.energy_label)
+        head = f"{label} ({r.energy_units})"
         path = os.path.join(folder, it.spectrum_id + ".txt")
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(f"{head}\t{unit}\r\n")
             for e, v in zip(r.energy, y):
+                if hv:
+                    e = hv - e
                 fh.write(f"{e:.6f}".rstrip("0").rstrip(".") + f"\t{v:.10g}\r\n")
         out.append(path)
     return out
@@ -741,7 +787,7 @@ def _common_fields(body, scope, items):
     set_field(scope, "Analyzer Mode", every(
         mode_choice(i.md.get("Analyser mode")) for i in items))
     set_field(scope, "Excitation Source", every(
-        source_choice(i.md.get("Anode")) for i in items))
+        source_choice(i.md.get("Anode"), i.md.get("Instrument")) for i in items))
     set_field(scope, "Source Energy", every(map(_source_energy, items)))
     power = every(map(_power, items))
     set_field(scope, "Source Strength Value", power)
@@ -816,7 +862,8 @@ def _figure_fields(table, it, others):
     set_field(table, "Instrument Manufacturer and Model",
               it.md.get("Instrument"))
     set_field(table, "Instrument", it.md.get("Instrument"))
-    set_field(table, "Excitation Source", source_choice(it.md.get("Anode")))
+    set_field(table, "Excitation Source", source_choice(it.md.get("Anode"),
+                                                     it.md.get("Instrument")))
     set_field(table, "Source Energy", _source_energy(it))
     if _power(it):
         set_field(table, "Source Strength Value", _power(it))
@@ -871,10 +918,6 @@ def _figure_pages(doc, body, items, fits, others_of):
         para = Paragraph(first, doc._body)
         para.add_run().add_picture(io.BytesIO(figure_png(it, fits=fits)),
                                    width=Inches(width))
-        para.add_run().add_break()
-        para.add_run(f"Figure {it.figure}. {it.region.sample}, "
-                     f"{'survey' if it.is_survey else it.region.name} "
-                     f"(Spectrum ID {it.spectrum_id}).")
     for el in kids[a:b + 1]:
         body.remove(el)
 
@@ -950,7 +993,7 @@ def fill_word(template, out, items, statement="", fits=True,
             _widen_first_column(features, 260)
     _fill_rows(guide, [[i.spectrum_id,
                         "Survey" if i.is_survey else i.region.name,
-                        voltage_shift_text(i), "1", "0", ""]
+                        shift_text(i), "1", "0", ""]
                        for i in items])
 
     everything = all_regions or [i.raw for i in items]
@@ -1061,7 +1104,7 @@ def _columns(it, fits):
     r = it.region
     y, unit = intensity(r)
     scale = y[0] / r.counts[0] if unit == "Counts/s" and r.counts[0] else 1.0
-    cols = [(axis_label(it), list(r.energy)), (unit, list(y))]
+    cols = [(axis_label(it), x_values(it)), (unit, list(y))]
     if fits and r.fit is not None and r.photon_energy:
         raised = y_range(it, fits)[2]
         cvs = _curves(r)
@@ -1249,7 +1292,7 @@ def _chart(root, sheet, cols, it, fits=True):
     axes = plot.findall(_c("valAx"))
     if len(axes) >= 2:
         lo, hi, step = _round_axis(x)
-        _set_axis(axes[0], lo, hi, reverse=_binding(it.region),
+        _set_axis(axes[0], lo, hi, reverse=binding_shown(it),
                   title=axis_label(it))
         _sub(axes[0], _c("majorUnit"), val=f"{step:g}")
         low, high, raised = y_range(it, fits)
