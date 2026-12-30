@@ -27,6 +27,12 @@ import rsf as rsf_lib
 SOURCE_SURVEY = "survey"
 SOURCE_HIGH_RES = "high-res"
 
+# Every kinetic-energy term is taken relative to its value at this binding
+# energy (C 1s), as CasaXPS shows its MFP and eXPoSe Fit quantifies: a
+# recorded factor carries no term, so the two only share a scale when the
+# term is 1 at C 1s.
+MFP_REF_BE = 285.0
+
 # "scofield_tpp2m"/"scofield_ke06" (see imfp.py) are not real libraries in
 # rsf.py's table -- they reuse the "scofield" rows verbatim, then multiply
 # by a kinetic-energy-dependent factor computed from a formula. This maps
@@ -175,8 +181,20 @@ def _curves_of(cv):
             "comps": [cut(v) for _c, v in cv.components]}
 
 
-def comp_term(c):
-    """``area / (RSF x KE^ECSF)`` of one component (Avantage's "Area (N)":
+def _relative(factor, at, hv):
+    """``factor(at) / factor(hv - MFP_REF_BE)``, or None when either cannot be
+    computed (outside TPP-2M's range, no energy)."""
+    ref_ke = (hv or 0.0) - MFP_REF_BE
+    f, ref = factor(at), factor(ref_ke) if ref_ke > 0 else None
+    return f / ref if f and ref else None
+
+
+def comp_term(c, photon_energy=None):
+    """``area / (RSF x energy term)`` of one component. With ``photon_energy``
+    the term is relative to its value at C 1s (``MFP_REF_BE``), which is what
+    quantification uses; without it the term is absolute (Avantage's "Area
+    (N)" as its Peak Table prints it). The absolute form is
+    ``area / (RSF x KE^ECSF)`` (Avantage's "Area (N)":
     its Area (P) over the library sensitivity factor and the kinetic energy
     to the library's exponent, 0.6 for the Scofield libraries -- checked
     against a Peak Table made by Avantage, which this reproduces to its
@@ -199,12 +217,15 @@ def comp_term(c):
         area = area / c["tx"]
     ecsf, ke = c.get("ecsf") or 0.0, c.get("ke")
     if c.get("mfp") == "tpp2m":
-        term = imfp.avantage_energy_term(ke)  # None outside TPP-2M's range
-        if term:
-            return area / (rsf * term)
+        factor = imfp.avantage_energy_term  # None outside TPP-2M's range
     elif ecsf and ke and ke > 0:
-        return area / (rsf * ke ** ecsf)
-    return area / rsf
+        def factor(e):
+            return e ** ecsf
+    else:
+        return area / rsf
+    term = factor(ke) if photon_energy is None \
+        else _relative(factor, ke, photon_energy)
+    return area / (rsf * term) if term else area / rsf
 
 
 def normalise(rows, include=None, transmission=False, rsf_table=None,
@@ -244,8 +265,11 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
        up the base "scofield"
        value the same way, then multiply it by a kinetic-energy-dependent
        factor from ``imfp.py`` (``imfp_nm``/``ke_power_factor``, computed
-       from the row's own ``be_lo``/``be_hi``/``photon_energy`` --
-       ``res["imfp_nm"]``/``res["ke_power_factor"]`` record which) --
+       from the row's own ``be_lo``/``be_hi``/``photon_energy``) divided by
+       the same factor at C 1s (``MFP_REF_BE``), so it is on the scale of a
+       factor with no term. ``res["imfp_nm"]``/``res["ke_power_factor"]``
+       record the factor at the line, ``res["term"]`` the ratio applied,
+       ``res["rsf_value"]`` the product --
        **never** applied to a real recorded RSF or to the Kratos Axis F1s
        library, both empirical values with their own implicit kinetic-
        energy dependence already baked in (see ``imfp.py``'s own
@@ -257,7 +281,7 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
     for i, row in enumerate(rows):
         res = {"corrected": None, "at_pct": None, "why": "",
                "rsf_source": None, "rsf_anode": None, "rsf_value": None,
-               "imfp_nm": None, "ke_power_factor": None}
+               "imfp_nm": None, "ke_power_factor": None, "term": None}
         area = row.get("area_t") if transmission and \
             row.get("area_t") is not None else row.get("area")
         own_rsf = row.get("rsf")
@@ -278,8 +302,10 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
             else:
                 res["corrected"] = area / own_rsf
         else:
+            hv = row.get("photon_energy")
             comp_total = sum(
-                t for t in (comp_term(c) for c in (row.get("components") or []))
+                t for t in (comp_term(c, hv)
+                            for c in (row.get("components") or []))
                 if t is not None)
             if comp_total > 0:
                 res["corrected"] = comp_total
@@ -301,17 +327,18 @@ def normalise(rows, include=None, transmission=False, rsf_table=None,
                              if hv is not None and be_lo is not None
                              and be_hi is not None else None)
                         if rsf_library == "scofield_tpp2m":
-                            factor, factor_key = imfp.imfp_nm(ke), "imfp_nm"
+                            factor, factor_key = imfp.imfp_nm, "imfp_nm"
                         elif rsf_library == "scofield_tpp2m_casa":
-                            factor, factor_key = (imfp.casa_imfp_nm(ke),
-                                                  "imfp_nm")
+                            factor, factor_key = imfp.casa_imfp_nm, "imfp_nm"
                         else:
-                            factor, factor_key = (imfp.ke_power_factor(ke),
+                            factor, factor_key = (imfp.ke_power_factor,
                                                   "ke_power_factor")
-                        if factor:
-                            value = value * factor
+                        term = _relative(factor, ke, hv)
+                        if term:
+                            value = value * term
                             source = rsf_library
-                            res[factor_key] = factor
+                            res[factor_key] = factor(ke)
+                            res["term"] = term
                     res["corrected"] = area / value
                     res["rsf_source"] = source
                     res["rsf_anode"] = rsf_lib.anode_for(
@@ -334,12 +361,13 @@ def states(row, at_pct=None):
     groups = {}
     comps = row.get("components") or []
     # a region quantified from its components' own RSFs shares them out by
-    # area / (RSF x KE^ECSF) (Avantage's Area (N)), else by area
+    # area / (RSF x energy term) (Avantage's Area (N)), else by area
     own = row.get("rsf")
+    hv = row.get("photon_energy")
     weighted = (not (own and own > 0) and comps
-                and all(comp_term(c) is not None for c in comps))
+                and all(comp_term(c, hv) is not None for c in comps))
     for c in comps:
-        a = max(0.0, comp_term(c) if weighted else (c.get("area") or 0.0))
+        a = max(0.0, comp_term(c, hv) if weighted else (c.get("area") or 0.0))
         key, name = state_of(c, row.get("region"))
         groups.setdefault(key, {"name": name, "area": 0.0})["area"] += a
     tot = sum(g["area"] for g in groups.values())

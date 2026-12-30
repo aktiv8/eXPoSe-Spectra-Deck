@@ -366,7 +366,8 @@ def peak_rows(items):
                             assignment=""))
             continue
         share = {}
-        weights = [quant.comp_term(c) for c in comps]
+        weights = [quant.comp_term(c, row.get("photon_energy"))
+                   for c in comps]
         own = row.get("rsf")
         if (own and own > 0) or any(w is None for w in weights):
             weights = [max(0.0, c.get("area") or 0.0) for c in comps]

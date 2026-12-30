@@ -384,7 +384,9 @@ function near(a, b, msg, tol) {
       const tpp2m = V.quantNormalise([mfpRow], null, false, table, 'scofield_tpp2m')[0];
       eq(tpp2m.rsfSource, 'scofield_tpp2m', 'scofield_tpp2m rsfSource');
       near(tpp2m.imfpNm, V.imfpNm(ke), 'scofield_tpp2m imfpNm matches V.imfpNm');
-      near(tpp2m.rsfValue, 15.45 * V.imfpNm(ke), 'scofield_tpp2m rsfValue');
+      const c1s = 1486.6 - 285;        // every energy term is relative to C 1s
+      near(tpp2m.rsfValue, 15.45 * V.imfpNm(ke) / V.imfpNm(c1s), 'scofield_tpp2m rsfValue');
+      near(tpp2m.term, V.imfpNm(ke) / V.imfpNm(c1s), 'scofield_tpp2m term');
       eq(tpp2m.kePowerFactor, null, 'scofield_tpp2m leaves kePowerFactor null');
 
       // CasaXPS's own TPP-2M matrix: same value as imfp.casa_imfp_nm (Python)
@@ -400,8 +402,30 @@ function near(a, b, msg, tol) {
       const ke06 = V.quantNormalise([mfpRow], null, false, table, 'scofield_ke06')[0];
       eq(ke06.rsfSource, 'scofield_ke06', 'scofield_ke06 rsfSource');
       near(ke06.kePowerFactor, V.kePowerFactor(ke), 'scofield_ke06 kePowerFactor matches V.kePowerFactor');
-      near(ke06.rsfValue, 15.45 * V.kePowerFactor(ke), 'scofield_ke06 rsfValue');
+      near(ke06.rsfValue, 15.45 * V.kePowerFactor(ke) / V.kePowerFactor(c1s), 'scofield_ke06 rsfValue');
       eq(ke06.imfpNm, null, 'scofield_ke06 leaves imfpNm null');
+
+      // a recorded factor has no term: a library line or a component with its
+      // own term at C 1s must weigh the same as one (test_quant.py)
+      const rec = { area: 100, rsf: 1, region: 'C 1s', photon_energy: 1486.6, components: [] };
+      const libC = { area: 100, rsf: 0, region: 'C 1s', photon_energy: 1486.6,
+                    be_lo: 280, be_hi: 290, components: [] };
+      const c1sTable = [['scofield', 'Al', 'C 1s', 1.0]];
+      ['scofield_ke06', 'scofield_tpp2m', 'scofield_tpp2m_casa'].forEach((lib) => {
+        const two = V.quantNormalise([rec, libC], null, false, c1sTable, lib);
+        near(two[1].rsfValue, 1, lib + ' is 1 at C 1s');
+        near(two[0].at, 50, lib + ' weighs as a recorded factor');
+      });
+      [{ ecsf: 0.6 }, { mfp: 'tpp2m' }].forEach((own) => {
+        const comp = Object.assign({ area: 100, rsf: 1, ke: c1s }, own);
+        const two = V.quantNormalise([rec, { area: 100, rsf: 0, region: 'Si 2p',
+          photon_energy: 1486.6, components: [comp] }], null, false);
+        near(two[0].at, 50, 'a component term at C 1s weighs as a recorded factor ' + JSON.stringify(own));
+      });
+      const outside = V.quantStates({ rsf: 0, region: 'C 1s', photon_energy: 1486.6, components: [
+        { gk: 'a', state: 'a', area: 100, rsf: 1, mfp: 'tpp2m', ke: c1s },
+        { gk: 'b', state: 'b', area: 100, rsf: 1, mfp: 'tpp2m', ke: 30 }] }, 100);
+      near(outside[0].at, 50, 'a peak outside TPP-2M range weighs like its neighbour');
 
       // out of TPP-2M's valid range (or missing be_lo/be_hi): falls back to
       // the plain, unmultiplied Scofield value, not a silent extrapolation
