@@ -168,6 +168,20 @@ class TestPaths(unittest.TestCase):
         self.assertEqual(s("\\\\srv\\share\\d\\x.avg"), "x.avg")
         self.assertEqual(s("/home/u/x/y.spe done"), "y.spe done")
 
+    def test_a_folder_name_with_spaces_does_not_stay_behind(self):
+        s = hb.scrub_paths
+        self.assertEqual(
+            s(r"from C:\Users\Ann Other\My Data 2\run 1\a.vms today"),
+            "from a.vms today")
+        self.assertEqual(s(r"\\srv\Lab Share\X Y\b.kal"), "b.kal")
+        self.assertEqual(s("/Users/Ann Other/My Data/c.spe"), "c.spe")
+        self.assertEqual(s("C:/Users/Ann Other/d.vms"), "d.vms")
+        # words after a path are kept, also with a slash or a second path
+        self.assertEqual(s(r"C:\lab\a.vms and/or the other"),
+                         "a.vms and/or the other")
+        self.assertEqual(s(r"C:\lab\a.vms then D:\more\b.vms"),
+                         "a.vms then b.vms")
+
     def test_ordinary_text_is_left_alone(self):
         for t in ("http://example.org/a/b", "3/4 and a:b", "Al Kα 1486.6 eV",
                   "https://host/Users/x", "x/home/y", "file.vms"):
