@@ -571,9 +571,17 @@ def auto_labels(d, lines):
 
 
 # -- the payload --------------------------------------------------------------------
-_PATH = re.compile(r"(?<![\w:/.])(?:[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/]"
-                   r"|/(?:Users|home|mnt|media|Volumes|tmp|var)/)"
-                   r"[^\s\"'<>|*?]*")
+# A path from its root to the end of its name.  A folder's name may hold spaces:
+# words are taken as one folder only when the path's own separator follows them
+# (stopping at the first space left the rest of the path in the page).  A file
+# name ends at a space.
+_FOLDER = r"[^\\/:\"'<>|*?\s]+(?: +[^\\/:\"'<>|*?\s]+)*"
+_PATH = re.compile(
+    r"(?<![\w:/.])(?:"
+    r"(?:[A-Za-z]:\\|\\\\[^\s\\/]+\\)(?:" + _FOLDER + r"\\)*"
+    r"|(?:[A-Za-z]:/|/(?:Users|home|mnt|media|Volumes|tmp|var)/)"
+    r"(?:" + _FOLDER + r"/)*"
+    r")[^\s\"'<>|*?]*")
 
 
 def scrub_paths(text):
